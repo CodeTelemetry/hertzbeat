@@ -583,4 +583,82 @@ public class MetricsRealTimeAlertCalculatorMatchTest {
         return builder.build();
     }
 
+    // Grader pilot overlay (test-only): custom AlertDefine labels on real-time SingleAlert.labels
+
+    private static CollectRep.MetricsData pilotCpuMetricsData() {
+        CollectRep.Field core = CollectRep.Field.newBuilder().setName("core")
+                .setType(CommonConstants.TYPE_STRING).setLabel(true).build();
+        CollectRep.Field usage = CollectRep.Field.newBuilder().setName("usage")
+                .setType(CommonConstants.TYPE_NUMBER).setLabel(false).build();
+        Map<String, String> meta = new HashMap<>();
+        meta.put(MetricDataConstants.INSTANCE_NAME, "pilot-host");
+        meta.put(MetricDataConstants.INSTANCE, "10.0.0.1");
+        CollectRep.MetricsData.Builder builder = CollectRep.MetricsData.newBuilder();
+        builder.setId(42)
+                .setApp("linux")
+                .setMetrics("cpu")
+                .setPriority(1)
+                .setCode(CollectRep.Code.SUCCESS);
+        builder.addMetadataAll(meta);
+        builder.addAllFields(Lists.newArrayList(core, usage));
+        builder.addValueRow(CollectRep.ValueRow.newBuilder().addColumn("cpu0").addColumn("95").build());
+        return builder.build();
+    }
+
+    private static AlertDefine pilotCpuDefine(Map<String, String> labels) {
+        AlertDefine define = new AlertDefine();
+        define.setId(77L);
+        define.setName("pilot_high_cpu");
+        define.setType("realtime_metric");
+        define.setExpr("equals(__app__,\"linux\") && equals(__metrics__,\"cpu\") && usage > 90");
+        define.setTimes(1);
+        define.setTemplate("CPU ${core} usage ${usage}");
+        define.setLabels(labels);
+        return define;
+    }
+
+    private SingleAlert pilotCalculateAndCaptureFiring(AlertDefine define) {
+        when(alertDefineService.getMetricsRealTimeAlertDefines()).thenReturn(List.of(define));
+        metricsRealTimeAlertCalculator.calculate(pilotCpuMetricsData());
+        ArgumentCaptor<SingleAlert> captor = ArgumentCaptor.forClass(SingleAlert.class);
+        verify(alarmCacheManager, times(1)).putFiring(eq(77L), any(), captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
+    void pilotRealTimeAlertKeepsCustomTeamPriorityAndBuiltInLabels() {
+        Map<String, String> custom = new HashMap<>();
+        custom.put("team", "sre");
+        custom.put("priority", "P1");
+        SingleAlert alert = pilotCalculateAndCaptureFiring(pilotCpuDefine(custom));
+        Map<String, String> alertLabels = alert.getLabels();
+        assertEquals("sre", alertLabels.get("team"));
+        assertEquals("P1", alertLabels.get("priority"));
+        assertEquals("77", alertLabels.get(CommonConstants.LABEL_DEFINE_ID));
+        assertEquals("pilot_high_cpu", alertLabels.get(CommonConstants.LABEL_ALERT_NAME));
+        assertEquals("pilot-host", alertLabels.get(CommonConstants.LABEL_INSTANCE_NAME));
+        assertEquals("10.0.0.1", alertLabels.get(CommonConstants.LABEL_INSTANCE));
+        assertEquals("42", alertLabels.get(CommonConstants.LABEL_MONITOR_ID));
+        assertEquals("cpu0", alertLabels.get("core"));
+        assertEquals(CommonConstants.ALERT_STATUS_FIRING, alert.getStatus());
+        assertEquals("CPU cpu0 usage 95.0", alert.getContent());
+        verify(alarmCommonReduce, times(1)).reduceAndSendAlarm(any());
+    }
+
+    @Test
+    void pilotRealTimeAlertWithNullDefineLabelsKeepsBuiltInLabels() {
+        SingleAlert alert = pilotCalculateAndCaptureFiring(pilotCpuDefine(null));
+        assertEquals("pilot_high_cpu", alert.getLabels().get(CommonConstants.LABEL_ALERT_NAME));
+        assertEquals("cpu0", alert.getLabels().get("core"));
+        assertEquals("CPU cpu0 usage 95.0", alert.getContent());
+    }
+
+    @Test
+    void pilotRealTimeAlertWithEmptyDefineLabelsKeepsBuiltInLabels() {
+        SingleAlert alert = pilotCalculateAndCaptureFiring(pilotCpuDefine(new HashMap<>()));
+        assertEquals("pilot_high_cpu", alert.getLabels().get(CommonConstants.LABEL_ALERT_NAME));
+        assertEquals("42", alert.getLabels().get(CommonConstants.LABEL_MONITOR_ID));
+        assertEquals("CPU cpu0 usage 95.0", alert.getContent());
+    }
+
 }

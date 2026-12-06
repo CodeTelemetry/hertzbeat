@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -214,5 +215,47 @@ class MetricsPeriodicAlertCalculatorTest {
         rule.setEnable(false);
         periodicAlertCalculator.calculate(rule);
         verifyNoInteractions(dataSourceService);
+    }
+
+    // Grader pilot overlay (test-only): custom AlertDefine labels on periodic SingleAlert.labels
+
+    private SingleAlert pilotCaptureFiring() {
+        ArgumentCaptor<SingleAlert> alertCaptor = ArgumentCaptor.forClass(SingleAlert.class);
+        verify(alarmCacheManager, times(1)).putFiring(eq(rule.getId()), anyString(), alertCaptor.capture());
+        return alertCaptor.getValue();
+    }
+
+    @Test
+    void pilotPeriodicAlertKeepsCustomTeamPriorityAndBuiltInLabels() {
+        when(dataSourceService.calculate(anyString(), anyString())).thenReturn(List.of(matchedResult()));
+        periodicAlertCalculator.calculate(rule);
+        SingleAlert alert = pilotCaptureFiring();
+        Map<String, String> alertLabels = alert.getLabels();
+        assertAll(() -> assertEquals("test-team", alertLabels.get("team")),
+                () -> assertEquals("P1", alertLabels.get("priority")),
+                () -> assertEquals("1", alertLabels.get(CommonConstants.LABEL_DEFINE_ID)),
+                () -> assertEquals("high_cpu_usage", alertLabels.get(CommonConstants.LABEL_ALERT_NAME)),
+                () -> assertEquals("node-1", alertLabels.get("instance")),
+                () -> assertEquals(CommonConstants.ALERT_STATUS_FIRING, alert.getStatus()),
+                () -> assertEquals("High CPU usage (95.0%)", alert.getContent()));
+        verify(alarmCommonReduce, times(1)).reduceAndSendAlarm(any());
+    }
+
+    @Test
+    void pilotPeriodicAlertWithEmptyDefineLabelsKeepsBuiltInLabels() {
+        rule.setLabels(new HashMap<>());
+        when(dataSourceService.calculate(anyString(), anyString())).thenReturn(List.of(matchedResult()));
+        periodicAlertCalculator.calculate(rule);
+        SingleAlert alert = pilotCaptureFiring();
+        assertAll(() -> assertEquals("high_cpu_usage", alert.getLabels().get(CommonConstants.LABEL_ALERT_NAME)),
+                () -> assertEquals("node-1", alert.getLabels().get("instance")),
+                () -> assertEquals("High CPU usage (95.0%)", alert.getContent()));
+    }
+
+    @Test
+    void pilotPeriodicCalculateWithNullDefineLabelsDoesNotThrow() {
+        rule.setLabels(null);
+        when(dataSourceService.calculate(anyString(), anyString())).thenReturn(List.of(matchedResult()));
+        assertDoesNotThrow(() -> periodicAlertCalculator.calculate(rule));
     }
 }
