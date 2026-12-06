@@ -1531,6 +1531,37 @@ class MonitorServiceTest {
     }
 
     @Test
+    void validateModifyStaticMonitorStillRequiresHost() {
+        // Grader pilot overlay: a static monitor must keep requiring host after the #4100 change.
+        long monitorId = 103L;
+        MonitorDto dto = new MonitorDto();
+        dto.setMonitor(Monitor.builder()
+                .id(monitorId)
+                .name("static-monitor")
+                .app("jvm")
+                .intervals(10)
+                .build());
+        dto.setParams(List.of(
+                Param.builder().field("port").paramValue("9999").build()
+        ));
+        Monitor existing = Monitor.builder()
+                .id(monitorId)
+                .name("static-monitor")
+                .app("jvm")
+                .scrape(CommonConstants.SCRAPE_STATIC)
+                .build();
+        lenient().when(monitorDao.findById(monitorId)).thenReturn(Optional.of(existing));
+        when(appService.getAppParamDefines("jvm")).thenReturn(List.of(
+                newParamDefine("host", "host", true),
+                newParamDefine("port", "number", true)
+        ));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+                () -> monitorService.validate(dto, true));
+        assertEquals("Params field host is required.", error.getMessage());
+    }
+
+    @Test
     void deleteMonitor() {
         Set<Long> ids = new HashSet<>();
         ids.add(1L);
