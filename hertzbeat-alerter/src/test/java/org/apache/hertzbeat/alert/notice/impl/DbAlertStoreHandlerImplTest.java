@@ -171,6 +171,60 @@ class DbAlertStoreHandlerImplTest {
     }
 
     @Test
+    void storeExistingAlertKeepsActiveAtWhenIncomingIsOlder() {
+        SingleAlert saved = storeFiringOverPersisted(1500L);
+        assertEquals(2000L, saved.getActiveAt());
+        assertEquals(1000L, saved.getStartAt());
+        assertEquals(2, saved.getTriggerTimes());
+    }
+
+    @Test
+    void storeExistingAlertKeepsActiveAtWhenIncomingIsEqual() {
+        SingleAlert saved = storeFiringOverPersisted(2000L);
+        assertEquals(2000L, saved.getActiveAt());
+        assertEquals(1000L, saved.getStartAt());
+        assertEquals(2, saved.getTriggerTimes());
+    }
+
+    @Test
+    void storeExistingAlertKeepsActiveAtWhenIncomingIsMissing() {
+        SingleAlert saved = storeFiringOverPersisted(null);
+        assertEquals(2000L, saved.getActiveAt());
+        assertEquals(1000L, saved.getStartAt());
+        assertEquals(2, saved.getTriggerTimes());
+    }
+
+    private SingleAlert storeFiringOverPersisted(Long incomingActiveAt) {
+        String groupKey = "test-group-monotonic";
+        String fingerprint = "test-fingerprint-monotonic";
+        groupAlert.setGroupKey(groupKey);
+        singleAlert.setFingerprint(fingerprint);
+        singleAlert.setStatus("firing");
+        singleAlert.setStartAt(1800L);
+        singleAlert.setActiveAt(incomingActiveAt);
+
+        GroupAlert existingGroup = new GroupAlert();
+        existingGroup.setId(1L);
+        when(groupAlertDao.findByWorkspaceIdAndGroupKey(WORKSPACE_ID, groupKey)).thenReturn(existingGroup);
+
+        SingleAlert existingAlert = new SingleAlert();
+        existingAlert.setId(1L);
+        existingAlert.setStatus("firing");
+        existingAlert.setStartAt(1000L);
+        existingAlert.setActiveAt(2000L);
+        existingAlert.setTriggerTimes(1);
+        when(singleAlertDao.findByWorkspaceIdAndFingerprint(WORKSPACE_ID, fingerprint)).thenReturn(existingAlert);
+        when(singleAlertDao.save(any(SingleAlert.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(groupAlertDao.save(any(GroupAlert.class))).thenReturn(existingGroup);
+
+        dbAlertStoreHandler.store(groupAlert);
+
+        ArgumentCaptor<SingleAlert> captor = ArgumentCaptor.forClass(SingleAlert.class);
+        verify(singleAlertDao).save(captor.capture());
+        return captor.getValue();
+    }
+
+    @Test
     void preservesCommonLabelKeysWhoseCurrentValueIsNull() {
         groupAlert.setGroupKey("collector-integrated-e2e");
         Map<String, String> currentLabels = new LinkedHashMap<>();

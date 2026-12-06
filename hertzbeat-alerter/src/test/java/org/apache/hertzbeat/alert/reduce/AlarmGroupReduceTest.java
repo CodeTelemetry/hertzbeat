@@ -25,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.clearInvocations;
@@ -284,6 +285,80 @@ class AlarmGroupReduceTest {
 
         assertEquals(1000L, cached.getStartAt());
         assertEquals(3000L, cached.getActiveAt());
+    }
+
+    @Test
+    void existingAlertKeepsActiveAtWhenIncomingIsOlder() throws Exception {
+        SingleAlert cached = processTwice(3000L, 2000L);
+        assertEquals(1000L, cached.getStartAt());
+        assertEquals(3000L, cached.getActiveAt());
+    }
+
+    @Test
+    void existingAlertKeepsActiveAtWhenIncomingIsEqual() throws Exception {
+        SingleAlert cached = processTwice(3000L, 3000L);
+        assertEquals(1000L, cached.getStartAt());
+        assertEquals(3000L, cached.getActiveAt());
+    }
+
+    @Test
+    void repeatedFiringNotificationRefreshesActiveAtAndPreservesStartAt() throws Exception {
+        alarmGroupReduce.refreshGroupDefines(List.of(groupRule(0)));
+        SingleAlert alert = groupAlert("fp-1", "firing");
+        alert.setStartAt(1000L);
+        alert.setActiveAt(1000L);
+        alarmGroupReduce.processGroupAlert(alert);
+        dispatchAndDrain();
+
+        long beforeRepeat = System.currentTimeMillis();
+        dispatchAndDrain();
+
+        ArgumentCaptor<GroupAlert> captor = ArgumentCaptor.forClass(GroupAlert.class);
+        verify(alarmInhibitReduce, atLeast(2)).inhibitAlarm(captor.capture());
+        SingleAlert repeated = captor.getValue().getAlerts().getFirst();
+        assertEquals(1000L, repeated.getStartAt());
+        assertTrue(repeated.getActiveAt() >= beforeRepeat,
+                "repeat notification did not refresh activeAt: " + repeated.getActiveAt());
+    }
+
+    @Test
+    void repeatedFiringNotificationNeverMovesActiveAtBackwards() throws Exception {
+        long future = System.currentTimeMillis() + TimeUnit.HOURS.toMillis(1);
+        alarmGroupReduce.refreshGroupDefines(List.of(groupRule(0)));
+        SingleAlert alert = groupAlert("fp-1", "firing");
+        alert.setStartAt(1000L);
+        alert.setActiveAt(future);
+        alarmGroupReduce.processGroupAlert(alert);
+        dispatchAndDrain();
+        dispatchAndDrain();
+
+        ArgumentCaptor<GroupAlert> captor = ArgumentCaptor.forClass(GroupAlert.class);
+        verify(alarmInhibitReduce, atLeast(2)).inhibitAlarm(captor.capture());
+        SingleAlert repeated = captor.getValue().getAlerts().getFirst();
+        assertEquals(1000L, repeated.getStartAt());
+        assertEquals(future, repeated.getActiveAt());
+    }
+
+    private SingleAlert processTwice(long firstActiveAt, long secondActiveAt) throws Exception {
+        alarmGroupReduce.refreshGroupDefines(List.of(groupRule(600)));
+        SingleAlert first = groupAlert("fp-1", "firing");
+        first.setStartAt(1000L);
+        first.setActiveAt(firstActiveAt);
+        alarmGroupReduce.processGroupAlert(first);
+
+        SingleAlert second = groupAlert("fp-1", "firing");
+        second.setStartAt(2000L);
+        second.setActiveAt(secondActiveAt);
+        alarmGroupReduce.processGroupAlert(second);
+
+        Field cachesField = AlarmGroupReduce.class.getDeclaredField("groupCacheMap");
+        cachesField.setAccessible(true);
+        Map<?, ?> cacheMap = (Map<?, ?>) cachesField.get(alarmGroupReduce);
+        Object cache = cacheMap.values().iterator().next();
+        Field fpField = cache.getClass().getDeclaredField("alertFingerprints");
+        fpField.setAccessible(true);
+        Map<?, ?> fps = (Map<?, ?>) fpField.get(cache);
+        return (SingleAlert) fps.get("fp-1");
     }
 
     /**
